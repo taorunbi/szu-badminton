@@ -174,7 +174,7 @@ class NativeSchoolGateway(private val app:Application,private val loginBrowser:(
     override suspend fun orders(target:String,user:String):NativeOrderBook=try {
         NativeSchoolProtocol.orderBook(readOrderPages(),user,target)
     }catch(_:TimeoutCancellationException){throw SchoolUnverified("学校订单页面加载超时，等待恢复核验")}
-    override suspend fun findOrders(target:String,user:String,orderIds:Set<String>):List<NativeOrder>=try {
+    override suspend fun findOrders(target:String,user:String,orderIds:Set<String>):List<NativeOrder> = try {
         if(orderIds.isEmpty())emptyList()
         else {
             val matched=linkedMapOf<String,NativeOrder>()
