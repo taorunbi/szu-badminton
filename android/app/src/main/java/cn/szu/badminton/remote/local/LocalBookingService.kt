@@ -16,7 +16,7 @@ class LocalBookingService:Service() {
         fun launch(app:Application,id:String){app.startForegroundService(Intent(app,LocalBookingService::class.java).putExtra("task",id))}
     }
     private val scope=MainScope();private var lock:PowerManager.WakeLock?=null
-    private var started=false;private var finished=false;private var lastText=""
+    private var started=false;private var finished=false;private var lastText="";private var lastNotifyAt=0L
     val acceptingTasks:Boolean get()=started && !finished
     override fun onCreate(){super.onCreate();getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL,"本机预约任务",NotificationManager.IMPORTANCE_LOW))}
     private fun notification(text:String):Notification {
@@ -43,7 +43,17 @@ class LocalBookingService:Service() {
         }catch(_:Exception){runtime.endBackground("Android未允许启动前台服务，本机任务未启动");finishHost()}
         return START_NOT_STICKY
     }
-    fun render(snapshot:JSONObject){if(started && !finished){val text=snapshot.optString("status");if(text!=lastText){lastText=text;getSystemService(NotificationManager::class.java).notify(121,notification(text))}}}
+    fun render(snapshot:JSONObject){
+        if(!started || finished)return
+        val base=snapshot.optString("status")
+        val count=snapshot.optInt("query_count",0)
+        val text=if(snapshot.optBoolean("busy") && count>0)"$base · 已查询${count}次" else base
+        val now=SystemClock.elapsedRealtime()
+        if(text!=lastText && (base!=lastText.substringBefore(" · 已查询") || now-lastNotifyAt>=5000L)){
+            lastText=text;lastNotifyAt=now
+            getSystemService(NotificationManager::class.java).notify(121,notification(text))
+        }
+    }
     fun paymentAlert(order:NativeOrder){getSystemService(NotificationManager::class.java).notify(122,notification("${order.slot} ${order.court} · 支付剩余不足10分钟，请前往企业微信或内部网办事大厅支付"))}
     fun finishHost(){if(finished)return;finished=true;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
     override fun onTimeout(startId:Int,fgsType:Int){LocalRuntime.get(application).endBackground("Android后台时限已到，任务已停止，订单仍待学校核验");finishHost()}

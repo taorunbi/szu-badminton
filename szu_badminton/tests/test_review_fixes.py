@@ -124,3 +124,83 @@ def test_platform_client_allows_acknowledge_review_rpc():
 
     assert "platform_acknowledge_review" in _RPC_PARAMETERS
     _rpc_payload("platform_acknowledge_review", {"p_task": "11111111-1111-4111-8111-111111111111"})
+
+
+def test_availability_batch_fetches_two_slots_in_single_evaluate():
+    from booking.availability import AvailabilityClient
+
+    eval_calls = []
+
+    class FakePage:
+        async def evaluate(self, _script, arg):
+            eval_calls.append(arg)
+            return [
+                {
+                    "timeSlot": item["timeSlot"],
+                    "status": 200,
+                    "url": arg["url"],
+                    "redirected": False,
+                    "contentType": "application/json",
+                    "text": '{"code":"0","datas":{"getOpeningRoom":{"rows":[{"WID":"w1","CDMC":"B6","CGBM":"1","CGBM_DISPLAY":"东馆","text":"可预约","disabled":"false"}]}}}',
+                }
+                for item in arg["items"]
+            ]
+
+    async def scenario():
+        client = AvailabilityClient(FakePage(), "https://ehall.szu.edu.cn", logging.getLogger("test"))
+        result = await client.fetch_slots_batch("2030-11-12", ("19:00-20:00", "20:00-21:00"))
+        assert len(eval_calls) == 1
+        assert set(result.keys()) == {"19:00-20:00", "20:00-21:00"}
+        assert result["19:00-20:00"][0].court_name == "B6"
+        assert result["20:00-21:00"][0].court_name == "B6"
+
+    asyncio.run(scenario())
+
+
+def test_platform_binding_lists_and_acknowledges_needs_review_tasks():
+    from utils.platform_binding import PlatformBinding
+
+    rpc_calls = []
+
+    class FakeClient:
+        owner_id = "11111111-1111-4111-8111-111111111111"
+        access_token = "opaque"
+        async def sign_in(self, email, password): pass
+        async def get_rows(self, table, params=None):
+            assert table == "platform_tasks" and params["state"] == "eq.needs_review"
+            return [
+                {"id": "22222222-2222-4222-8222-222222222222", "owner_id": self.owner_id, "device_id": "dev-1", "state": "needs_review", "target_date": "2030-11-12"},
+                {"id": "33333333-3333-4333-8333-333333333333", "owner_id": "other", "device_id": "dev-1", "state": "needs_review"},
+            ]
+        async def rpc(self, name, payload):
+            rpc_calls.append((name, payload))
+            return {"id": payload.get("p_task"), "state": "stopped"}
+        async def sign_out(self): pass
+        async def aclose(self): pass
+
+    class FakeAgent:
+        def __init__(self, client, controller, **kw):
+            self.bound = True; self.status = "已连接"; self.active_id = None; self.device_id = "dev-1"
+        async def bind(self): self.bound = True
+        def start(self): pass
+        async def close(self): self.bound = False
+
+    async def scenario():
+        binding = PlatformBinding(SimpleNamespace(), publishable_key="public", client_factory=lambda *a: FakeClient(), agent_factory=FakeAgent)
+        await binding.login("offline@example.test", "not-real")
+        reviews = await binding.list_needs_review_tasks()
+        assert len(reviews) == 1 and reviews[0]["target_date"] == "2030-11-12"
+        cleared = await binding.acknowledge_review(reviews[0]["id"])
+        assert cleared["state"] == "stopped"
+        assert ("platform_acknowledge_review", {"p_task": "22222222-2222-4222-8222-222222222222"}) in rpc_calls
+        await binding.close()
+
+    asyncio.run(scenario())
+
+
+def test_selectors_max_pages_allows_more_than_60_pages():
+    import json
+    from pathlib import Path
+
+    selectors = json.loads((Path(__file__).resolve().parents[1] / "config" / "selectors.json").read_text(encoding="utf-8"))
+    assert selectors["orders"]["max_pages"] >= 200

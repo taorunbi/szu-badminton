@@ -107,6 +107,42 @@ def build_platform_ui(binding):
                                     ui.button('撤销授权',on_click=remove).props('flat color=negative')
                     except (PlatformError,ValueError) as exc:notices.show(str(exc),'warning')
                 ui.button('刷新授权列表',on_click=load_controls).props('flat')
+        with ui.card().classes('w-full p-5 gap-3'):
+            ui.label('待人工核验的远控任务').classes('text-lg font-semibold text-teal-800')
+            ui.label('若远控任务因电脑断网或休眠进入待核验状态，同日期会被锁定以防重复下单。请先到学校“我的预约”确认订单后，再在此处解除锁定。').classes('text-sm text-slate-600')
+            review_list=ui.column().classes('w-full gap-2')
+            async def load_reviews():
+                try:
+                    rows=await binding.list_needs_review_tasks()
+                    review_list.clear()
+                    with review_list:
+                        if not rows:
+                            ui.label('当前没有待核验的远控任务').classes('text-sm text-slate-600')
+                        for row in rows:
+                            with ui.row().classes('w-full items-center justify-between gap-2'):
+                                target_date=str(row.get('target_date','未知日期'))
+                                snap_status=str((row.get('snapshot') or {}).get('status') or '连接中断，待核验')
+                                ui.label(f'{target_date} · {snap_status}').classes('text-sm')
+                                def open_confirm(task_id=row['id'],date_label=target_date):
+                                    with ui.dialog() as dlg, ui.card():
+                                        ui.label('确认解除待核验状态？').classes('text-lg font-semibold')
+                                        ui.label(f'请确认您已检查学校 {date_label} 的“我的预约”订单。解除后不会取消任何学校订单，并允许重新发起同日远控任务。')
+                                        async def do_clear():
+                                            dlg.close()
+                                            try:
+                                                await binding.acknowledge_review(task_id)
+                                                notices.show('已解除待核验状态；学校已有订单保留','positive')
+                                                await load_reviews()
+                                            except (PlatformError,ValueError) as exc:
+                                                notices.show(str(exc),'warning')
+                                        with ui.row():
+                                            ui.button('取消',on_click=dlg.close).props('flat')
+                                            ui.button('已核对，确认解除',on_click=do_clear,color='primary')
+                                    dlg.open()
+                                ui.button('我已核对 · 解除待核验',on_click=open_confirm).props('outline color=teal')
+                except (PlatformError,ValueError) as exc:
+                    notices.show(str(exc),'warning')
+            ui.button('刷新待核验任务',on_click=load_reviews).props('flat')
         async def poll_pairing():
             try:
                 await binding.pairing.refresh_from_view()

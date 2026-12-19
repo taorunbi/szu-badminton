@@ -79,14 +79,39 @@ object NativeSchoolProtocol {
         return NativeReceipt.Rejected(clean,listOf("预约人学工号","学工号不是当前登录人","无权限","没有权限").any {it in clean},
             listOf("只能预订2次","只能预约2次","已预订2次","已预约2次","预约上限").any {it in clean.replace(" ","")})
     }
+    fun parsePageOrders(p:JSONObject,uid:String,target:String):List<NativeOrder> {
+        val headers=p.getJSONArray("headers").strings();val rows=p.getJSONArray("rows")
+        if(!headers.containsAll(listOf("单号","预约时间段","场地名称","预约状态")) || headers.distinct().size!=headers.size)throw SchoolUnverified("学校订单列尚未核验")
+        if(rows.length()==0 && !p.optBoolean("empty"))throw SchoolUnverified("订单列表尚未加载")
+        val found=mutableListOf<NativeOrder>()
+        for(i in 0 until rows.length()) {
+            val cells=rows.getJSONArray(i).strings();if(cells.size!=headers.size)throw SchoolUnverified("学校订单列数变化")
+            val f=headers.zip(cells).toMap()
+            if(f["体育项目"].orEmpty().isNotBlank() && f["体育项目"]!="羽毛球")continue
+            val time=f["预约时间段"].orEmpty();val d=Regex("20\\d{2}[-/]?\\d{2}[-/]?\\d{2}").find(time)?.value?.replace('/','-').orEmpty()
+            val date=if(d.length==8)d.take(4)+"-"+d.substring(4,6)+"-"+d.takeLast(2) else d
+            if(runCatching {LocalDate.parse(date)}.isFailure)throw SchoolUnverified("学校订单日期无法核验")
+            if(date!=target)continue
+            val times=Regex("(?<!\\d)([0-2]\\d:[0-5]\\d)(?::[0-5]\\d)?").findAll(time).map {it.groupValues[1]}.toList()
+            val id=f["单号"].orEmpty();val court=Regex("([A-D])\\s*([1-8])",RegexOption.IGNORE_CASE).find(f["场地名称"].orEmpty())?.let {it.groupValues[1].uppercase()+it.groupValues[2]}
+            if(times.size!=2 || !Regex("\\d{16,24}").matches(id) || court==null)throw SchoolUnverified("目标日期订单关键字段无法核验")
+            val ids=listOf("YYRGH","预约人学工号","预约人工号","预约人学号").mapNotNull {f[it]?.trim()?.takeIf(String::isNotBlank)}.toSet()
+            val owner=ids.singleOrNull().orEmpty();val declared=f["类型"] ?: f["角色"] ?: f["预约角色"].orEmpty()
+            val role=when {ids.size>1->"待核验";owner==uid && declared !in listOf("同行人","我作为同行人")->"预约人";owner!=uid && declared in listOf("同行人","我作为同行人")->"同行人";else->"待核验"}
+            val normalized=normalize(f["预约状态"].orEmpty(),f["是否支付"])
+            val status=normalized ?: f["预约状态"].orEmpty()
+            val created=f["订票时间"]?.let(::dateTime)
+            found.add(NativeOrder(id,date,times.joinToString("-"),court,status,role,owner,created,if(pending(status))created?.plus(2700000) else null,normalized!=null && role!="待核验"))
+        }
+        return found
+    }
     fun orderBook(pages:List<JSONObject>,uid:String,target:String):NativeOrderBook {
         if(uid.isBlank() || pages.isEmpty())throw SchoolUnverified("本人身份或订单分页尚未核验")
         val records=linkedMapOf<String,NativeOrder>();val quotaRows=mutableListOf<Map<String,String>>()
         var end=0;var total:Int?=null;var complete=false
-        for((index,p) in pages.withIndex()) {
+        for((_,p) in pages.withIndex()) {
             if(complete)throw SchoolUnverified("订单分页重复或多出未知页面")
-            val headers=p.getJSONArray("headers").strings();val rows=p.getJSONArray("rows")
-            if(!headers.containsAll(listOf("单号","预约时间段","场地名称","预约状态")) || headers.distinct().size!=headers.size)throw SchoolUnverified("学校订单列尚未核验")
+            val rows=p.getJSONArray("rows")
             val pager=p.optString("pager");val range=Regex("(\\d+)\\s*[-–]\\s*(\\d+)\\s*总记录数\\s*(\\d+)").find(pager)
             if(range==null) {
                 if(pager.isNotBlank() || p.optBoolean("grid") || pages.size!=1)throw SchoolUnverified("学校订单分页格式尚未核验")
@@ -98,27 +123,9 @@ object NativeSchoolProtocol {
                     throw SchoolUnverified("学校订单分页不完整或数据变化，暂不判断额度")
                 end=stop;total=count;complete=end==count
             }
-            if(rows.length()==0 && !p.optBoolean("empty"))throw SchoolUnverified("订单列表尚未加载")
-            for(i in 0 until rows.length()) {
-                val cells=rows.getJSONArray(i).strings();if(cells.size!=headers.size)throw SchoolUnverified("学校订单列数变化")
-                val f=headers.zip(cells).toMap()
-                if(f["体育项目"].orEmpty().isNotBlank() && f["体育项目"]!="羽毛球")continue
-                val time=f["预约时间段"].orEmpty();val d=Regex("20\\d{2}[-/]?\\d{2}[-/]?\\d{2}").find(time)?.value?.replace('/','-').orEmpty()
-                val date=if(d.length==8)d.take(4)+"-"+d.substring(4,6)+"-"+d.takeLast(2) else d
-                if(runCatching {LocalDate.parse(date)}.isFailure)throw SchoolUnverified("学校订单日期无法核验")
-                if(date!=target)continue
-                val times=Regex("(?<!\\d)([0-2]\\d:[0-5]\\d)(?::[0-5]\\d)?").findAll(time).map {it.groupValues[1]}.toList()
-                val id=f["单号"].orEmpty();val court=Regex("([A-D])\\s*([1-8])",RegexOption.IGNORE_CASE).find(f["场地名称"].orEmpty())?.let {it.groupValues[1].uppercase()+it.groupValues[2]}
-                if(times.size!=2 || !Regex("\\d{16,24}").matches(id) || court==null)throw SchoolUnverified("目标日期订单关键字段无法核验")
-                val ids=listOf("YYRGH","预约人学工号","预约人工号","预约人学号").mapNotNull {f[it]?.trim()?.takeIf(String::isNotBlank)}.toSet()
-                val owner=ids.singleOrNull().orEmpty();val declared=f["类型"] ?: f["角色"] ?: f["预约角色"].orEmpty()
-                val role=when {ids.size>1->"待核验";owner==uid && declared !in listOf("同行人","我作为同行人")->"预约人";owner!=uid && declared in listOf("同行人","我作为同行人")->"同行人";else->"待核验"}
-                val normalized=normalize(f["预约状态"].orEmpty(),f["是否支付"])
-                val status=normalized ?: f["预约状态"].orEmpty()
-                val created=f["订票时间"]?.let(::dateTime)
-                val order=NativeOrder(id,date,times.joinToString("-"),court,status,role,owner,created,if(pending(status))created?.plus(2700000) else null,normalized!=null && role!="待核验")
-                records[id]?.let {if(it!=order)throw SchoolUnverified("同一订单身份或状态冲突")}
-                records[id]=order;quotaRows.add(mapOf("单号" to id,"预约人工号" to owner,"类型" to role,"预约状态" to status))
+            for(order in parsePageOrders(p,uid,target)) {
+                records[order.id]?.let {if(it!=order)throw SchoolUnverified("同一订单身份或状态冲突")}
+                records[order.id]=order;quotaRows.add(mapOf("单号" to order.id,"预约人工号" to order.owner,"类型" to order.role,"预约状态" to order.status))
             }
         }
         if(!complete)throw SchoolUnverified("学校订单分页未读完，不推断剩余额度")

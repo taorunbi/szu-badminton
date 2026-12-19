@@ -36,7 +36,7 @@ private val AppMuted=Color(0xff52696b)
 @Composable internal fun UnifiedApp(cloud:CloudModel,local:LocalModel,legacy:@Composable ()->Unit) {
     val context=LocalContext.current
     val preferences=remember { context.getSharedPreferences("execution-mode",0) }
-    var mode by remember { mutableStateOf(preferences.getString("mode","windows").orEmpty()) }
+    var mode by remember { mutableStateOf(preferences.getString("mode","local").orEmpty()) }
     var tab by remember { mutableIntStateOf(0) }
     var old by remember { mutableStateOf(false) }
     LaunchedEffect(mode,old) { cloud.modeEnabled(mode!="local" && !old) }
@@ -109,8 +109,16 @@ private val AppMuted=Color(0xff52696b)
                     } else CloudSettings(cloud,state,now)
                     if(localMode) AppPanel("后台运行帮助") {
                         Text("锁屏监测受手机电池策略影响，请允许本应用后台运行并保留通知。清理或强行停止应用会中断任务。",fontSize=13.sp,color=AppMuted)
-                        if(android.os.Build.MANUFACTURER.equals("vivo",true))Text("vivo：应用信息 → 电量 → 后台耗电管理 → 允许后台高耗电。设置后请先做短时锁屏测试。",fontSize=13.sp,color=AppMuted)
-                        else Text("不同机型的电池设置名称不同，请在本应用系统设置中确认，并先做短时锁屏测试。",fontSize=13.sp,color=AppMuted)
+                        val brand=("${android.os.Build.MANUFACTURER} ${android.os.Build.BRAND}").lowercase()
+                        val guide=when {
+                            brand.contains("vivo") || brand.contains("iqoo") -> "vivo / iQOO：应用信息 → 电量 → 后台耗电管理 → 允许后台高耗电。"
+                            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") -> "小米 / 红米：应用信息 → 省电策略 → 选择“无限制”，并允许自启动。"
+                            brand.contains("huawei") || brand.contains("honor") -> "华为 / 荣耀：应用信息 → 耗电详情 → 应用启动管理 → 关闭自动管理并允许后台活动。"
+                            brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme") -> "OPPO / 一加 / 真我：应用信息 → 耗电管理 → 允许完全后台行为 / 允许后台运行。"
+                            brand.contains("samsung") -> "三星：应用信息 → 电池 → 选择“不受限制”。"
+                            else -> "不同机型的电池设置名称不同，请在本应用系统设置中关闭省电限制。"
+                        }
+                        Text("$guide 设置后请先做短时锁屏测试，观察“查询健康”计数是否持续增长。",fontSize=13.sp,color=AppMuted)
                         OutlinedButton(onClick={context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:${context.packageName}")))},modifier=Modifier.fillMaxWidth()){Text("打开本应用系统设置")}
                     }
                     AppPanel("关于深羽有约") {

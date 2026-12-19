@@ -309,7 +309,7 @@ class Verifier:
 
     async def _find_order_fields(self, order_id):
         cfg=self.selectors.get('orders',{});seen=set()
-        for _ in range(cfg.get('max_pages',60)):
+        for _ in range(cfg.get('max_pages',200)):
             snapshot=await self._read_order_snapshot(cfg)
             for cells in snapshot['rows']:
                 if len(cells)!=len(snapshot['headers']):continue
@@ -329,7 +329,7 @@ class Verifier:
         await self._open_my_booking()
         cfg=self.selectors.get('orders',{})
         records={};seen_ranges=set();previous_end=0;expected_total=None
-        for page_number in range(cfg.get('max_pages',60)):
+        for page_number in range(cfg.get('max_pages',200)):
             snapshot=await self._read_order_snapshot(cfg)
             headers=snapshot['headers']
             if not {'单号','预约时间段','场地名称','预约状态'}.issubset(headers):

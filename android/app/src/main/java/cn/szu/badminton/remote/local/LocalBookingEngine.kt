@@ -14,6 +14,7 @@ interface NativeGateway {
     suspend fun identity():String
     suspend fun availability(target:String,slot:String):NativeAvailability
     suspend fun orders(target:String,user:String):NativeOrderBook
+    suspend fun findOrders(target:String,user:String,orderIds:Set<String>):List<NativeOrder> = orders(target,user).orders.filter {it.id in orderIds}
     suspend fun submit(payload:JSONObject):SchoolResponse
 }
 data class NativeTask(val id:String,val date:String,val slots:List<String>,val mode:String,val started:Long,val deadline:Long) {
@@ -27,7 +28,7 @@ class NativeExecution(val task:NativeTask) {
     var user="";var phase="starting";var message="正在启动本机抢场";var monitoring=false;var stoppedByUser=false
     val records=linkedMapOf<String,NativeOrder>();val companions=mutableListOf<NativeOrder>();val reasons=linkedMapOf<String,String>()
     var pending:PendingSubmission?=null
-    val logs=ArrayDeque<String>();var queryMs=0L;var discoveryToSubmitMs:Long?=null;var confirmationMs:Long?=null
+    val logs=ArrayDeque<String>();var queryMs=0L;var queryCount=0;var lastQueryAt=0L;var discoveryToSubmitMs:Long?=null;var confirmationMs:Long?=null
     fun json()=JSONObject().put("task",task.json()).put("user",user).put("phase",phase).put("message",message).put("monitoring",monitoring)
         .put("stopped_by_user",stoppedByUser).put("records",JSONArray(records.values.map {it.json()})).put("pending",pending?.json() ?: JSONObject.NULL)
         .put("reasons",JSONObject(reasons.toMap())).put("logs",JSONArray(logs.toList()))
@@ -47,9 +48,9 @@ class NativeExecution(val task:NativeTask) {
 /** Activity无关的单请求执行循环；沿用既有Java排序，不重写优先级。 */
 class LocalBookingEngine(val state:NativeExecution,private val settings:()->JSONObject,private val gateway:NativeGateway,
                          private val clock:NativeClock,private val commit:(NativeExecution)->Unit,
-                         private val event:(String)->Unit={}) {
+                         private val event:(String)->Unit={},private val onHeartbeat:()->Unit={}) {
     private val stop=AtomicBoolean(false)
-    private var book:NativeOrderBook?=null;private var checkedAt=Long.MIN_VALUE;private var failure=0
+    private var book:NativeOrderBook?=null;private var checkedAt=Long.MIN_VALUE;private var failure=0;private var lastHeartbeat=Long.MIN_VALUE
     private val attempts=mutableMapOf<String,Long>()
     private var discovered:Long?=null
     private val verification=Mutex()
@@ -92,6 +93,29 @@ class LocalBookingEngine(val state:NativeExecution,private val settings:()->JSON
             if(matches.size==1){state.records[matches[0].id]=matches[0];state.pending=null;log("${p.slot} ${p.court} · 已通过学校订单核验")}
         }
         commit(state)
+    }
+    /** 已知订单支付状态核验：找到目标单号即停翻，不重复翻完几十页历史；存在未知在途提交时退回全量核验。 */
+    suspend fun refreshKnownOrders(minAge:Long=0) {
+        if(state.pending!=null || state.records.isEmpty()) { synchronize(minAge); return }
+        verification.withLock {
+            if(minAge>0 && checkedAt!=Long.MIN_VALUE && clock.now()-checkedAt<minAge)return@withLock
+            val uid=gateway.identity()
+            if(uid.isBlank())throw SchoolUnverified("当前学校身份尚未核验，未发送预约")
+            if(state.user.isNotBlank() && state.user!=uid)throw SchoolUnverified("学校登录账号已变化，请恢复原账号后核验订单")
+            state.user=uid
+            val found=gateway.findOrders(state.task.date,uid,state.records.keys.toSet())
+            checkedAt=clock.now()
+            for(order in found) {
+                val previous=state.records[order.id] ?: continue
+                if(order.role!="预约人" || order.owner!=uid)throw SchoolUnverified("已创建订单的预约身份未能核验")
+                val resolved=if(previous.deadlineMs!=null && NativeSchoolProtocol.pending(order.status) && (previous.deadlineSource=="server" || order.deadlineMs==null))
+                    order.copy(createdMs=order.createdMs ?: previous.createdMs,deadlineMs=previous.deadlineMs,deadlineSource=previous.deadlineSource) else order
+                state.records[order.id]=resolved
+                if(!previous.confirmed)state.confirmationMs=clock.now()-(previous.createdMs ?: clock.now())
+                if(previous.status!=order.status)log("${order.slot} ${order.court} · ${order.status}")
+            }
+            commit(state)
+        }
     }
     private suspend fun trySubmit(slot:BookingRanking.CourtSlot):Boolean {
         if(stop.get() || clock.now()>=state.task.deadline || slot.timeSlot in heldSlots() || slot.courtName in excluded())return false
@@ -164,16 +188,34 @@ class LocalBookingEngine(val state:NativeExecution,private val settings:()->JSON
                     if(state.task.mode=="release" && cycle<release-60000){change("ready","已准备就绪，等待进入放场监测");clock.pause(minOf(1000,release-60000-cycle));continue}
                     val available=linkedMapOf<String,List<BookingRanking.CourtSlot>>()
                     var resourceIssue=false
-                    for(slot in left) {
-                        if(stop.get() || clock.now()>=state.task.deadline)break
-                        val began=clock.now()
-                        val value=try {gateway.availability(state.task.date,slot)}catch(e:SchoolUnverified){change("waiting_resources",e.message ?: "学校场地资源待核验");resourceIssue=true;break}
-                        state.queryMs=clock.now()-began
+                    val began=clock.now()
+                    val fetched=try {
+                        if(left.size>1) {
+                            coroutineScope {
+                                left.map { slot -> async { slot to gateway.availability(state.task.date,slot) } }.awaitAll()
+                            }
+                        } else {
+                            val slot=left.single()
+                            listOf(slot to gateway.availability(state.task.date,slot))
+                        }
+                    } catch(e:SchoolUnverified) {
+                        change("waiting_resources",e.message ?: "学校场地资源待核验")
+                        resourceIssue=true
+                        emptyList()
+                    }
+                    if(resourceIssue){clock.pause(5000);continue}
+                    state.queryMs=(clock.now()-began).coerceAtLeast(0L)
+                    state.queryCount++
+                    state.lastQueryAt=clock.now()
+                    if(lastHeartbeat==Long.MIN_VALUE || state.lastQueryAt-lastHeartbeat>=1500L) {
+                        lastHeartbeat=state.lastQueryAt
+                        onHeartbeat()
+                    }
+                    for((slot,value) in fetched) {
                         if(value.fullClass){state.reasons[slot]="体育课占用，已停止该时段";commit(state);continue}
                         if(value.notice.contains("部分体育课占用") && state.reasons["notice:$slot"]!=value.notice){state.reasons["notice:$slot"]=value.notice;log("$slot · 部分体育课占用，继续寻找开放场地")}
                         available[slot]=value.slots
                     }
-                    if(resourceIssue){clock.pause(5000);continue}
                     if(stop.get())break
                     val groups=settings().getJSONObject("court_groups");val order=mutableListOf<String>();val tiers=mutableMapOf<String,Int>()
                     listOf("high","normal","low").forEachIndexed {tier,key->val a=groups.getJSONArray(key);repeat(a.length()){val court=a.getString(it);order.add(court);tiers[court]=tier}}
@@ -207,7 +249,11 @@ class LocalBookingEngine(val state:NativeExecution,private val settings:()->JSON
                     }
                     failure=0
                     if(state.pending==null && !stop.get())change("monitoring",if(confirmedSlots().isNotEmpty())"已预约一个时段，继续寻找剩余时段" else if(heldSlots().isNotEmpty())"订单已创建，继续核验并寻找剩余时段" else available.values.takeIf {all->all.all {it.isEmpty()}}?.let {"正在扫描所选时段，当前暂无可预约场地"} ?: "正在扫描所选时段")
-                    val interval=if(state.task.mode=="release" && cycle in release-60000..release+120000)500L else 800L
+                    val interval=when {
+                        state.task.mode=="release" && cycle in (release-5000)..(release+5000) -> kotlin.random.Random.nextLong(250L,301L)
+                        state.task.mode=="release" && cycle in (release-60000)..(release+120000) -> 500L
+                        else -> 800L
+                    }
                     clock.pause((interval-(clock.now()-cycle)).coerceAtLeast(1))
                 } catch(e:CancellationException){throw e}
                 catch(_:SchoolLoginRequired){change("waiting_login","等待学校重新登录；完成后先核验已有订单");book=null;clock.pause(5000)}

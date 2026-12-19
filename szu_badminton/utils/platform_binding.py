@@ -84,6 +84,22 @@ class PlatformBinding:
             await self._close()
             self._status='已解除本次平台连接；本机独立模式可用'
 
+    async def list_needs_review_tasks(self):
+        if not self.connected or not self.client or not self.agent:
+            return []
+        rows = await self.client.get_rows('platform_tasks', {
+            'device_id': 'eq.' + self.agent.device_id,
+            'state': 'eq.needs_review',
+            'order': 'created_at.desc',
+            'limit': '10',
+        })
+        return [r for r in rows if r.get('owner_id') == self.client.owner_id and r.get('device_id') == self.agent.device_id]
+
+    async def acknowledge_review(self, task_id):
+        if not self.connected or not self.client:
+            raise ValueError('请先登录并绑定这台电脑')
+        return await self.client.rpc('platform_acknowledge_review', {'p_task': task_id})
+
     async def _close(self):
         self.pairing.clear()
         if self.agent:await self.agent.close()

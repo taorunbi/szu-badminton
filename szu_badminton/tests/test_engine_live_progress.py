@@ -57,8 +57,8 @@ def test_release_poll_interval_uses_exact_200ms_critical_window():
 
     # 窗口外保留原集中抢场策略（此配置为 500ms）。
     assert engine._current_poll_interval(datetime(2026, 9, 19, 12, 29, 54, 999999, tzinfo=CHINA_TZ)) == 0.5
-    assert engine._current_poll_interval(datetime(2026, 9, 19, 12, 29, 55, tzinfo=CHINA_TZ)) == 0.2
-    assert engine._current_poll_interval(datetime(2026, 9, 19, 12, 30, 5, tzinfo=CHINA_TZ)) == 0.2
+    assert 0.25 <= engine._current_poll_interval(datetime(2026, 9, 19, 12, 29, 55, tzinfo=CHINA_TZ)) <= 0.30
+    assert 0.25 <= engine._current_poll_interval(datetime(2026, 9, 19, 12, 30, 5, tzinfo=CHINA_TZ)) <= 0.30
     assert engine._current_poll_interval(datetime(2026, 9, 19, 12, 30, 5, 1, tzinfo=CHINA_TZ)) == 0.5
 
 

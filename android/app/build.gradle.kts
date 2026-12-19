@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "cn.szu.badminton.remote"
     compileSdk = 36
-    defaultConfig { applicationId = "cn.szu.badminton.remote"; minSdk = 26; targetSdk = 36; versionCode = 12101; versionName = "1.21.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "cn.szu.badminton.remote"; minSdk = 26; targetSdk = 36; versionCode = 12200; versionName = "1.22.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

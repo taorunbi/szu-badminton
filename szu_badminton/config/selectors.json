@@ -14,7 +14,7 @@
     "rows": "table tbody tr",
     "pager": ".bh-pager-num",
     "next": ".bh-pager [pager-flag='next']",
-    "max_pages": 60
+    "max_pages": 200
   },
   "success_text": ["预约成功", "未支付", "待支付"],
   "order_text": ["我的预约", "单号", "预约时间段", "预约状态"]

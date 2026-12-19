@@ -1,0 +1,49 @@
+name: Supabase Keepalive
+
+on:
+  schedule:
+    # 每 3 天执行一次只读健康探活，防止 Supabase 免费版因 7 天无活动自动暂停。
+    - cron: "17 4 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    name: Read-only Supabase Keepalive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ping Auth health and PostgREST OpenAPI schema
+        env:
+          CONFIG_PATH: szu_badminton/config/platform_public.json
+        run: |
+          python3 - <<'PY'
+          import json
+          import sys
+          import urllib.error
+          import urllib.request
+
+          with open("szu_badminton/config/platform_public.json", "r", encoding="utf-8") as fh:
+              cfg = json.load(fh)
+          url = cfg["url"].rstrip("/")
+          key = cfg["publishable_key"]
+
+          for path in ("/auth/v1/health", "/rest/v1/"):
+              req = urllib.request.Request(
+                  f"{url}{path}",
+                  headers={"apikey": key, "Accept": "application/json"},
+                  method="GET",
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      status = resp.status
+                      print(f"GET {path} -> HTTP {status}")
+                      if status >= 500:
+                          sys.exit(1)
+              except urllib.error.HTTPError as err:
+                  print(f"GET {path} -> HTTP {err.code}")
+                  if err.code >= 500:
+                      sys.exit(1)
+          PY

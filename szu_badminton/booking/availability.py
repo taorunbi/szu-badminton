@@ -143,9 +143,9 @@ class AvailabilityClient:
         self.slot_states: dict[str, AvailabilityState] = {}
         self.check_authenticated = None
 
-    async def fetch_raw(self, target_date: str, time_slot: str) -> dict[str, Any]:
+    def _payload(self, target_date: str, time_slot: str) -> dict[str, str]:
         start, end = time_slot.split("-", 1)
-        payload = {
+        return {
             "XMDM": SPORT_CODE,
             "YYRQ": target_date,
             "YYLX": BOOKING_TYPE,
@@ -153,6 +153,30 @@ class AvailabilityClient:
             "JSSJ": end,
             "XQDM": CAMPUS_CODE,
         }
+
+    def _decode_response(self, response: dict[str, Any]) -> dict[str, Any]:
+        if is_login_response(response):
+            raise PermissionError("预约接口会话失效，请重新登录")
+        if "text/html" in response.get("contentType", ""):
+            # 学校系统在未放场时可能返回 HTML 业务提示，它不等于掉线。
+            self.last_notice = extract_html_notice(response.get("text", ""))
+            return {"code": "0", "datas": {"getOpeningRoom": {"rows": []}}}
+        if response.get("status") != 200:
+            raise RuntimeError(f"场地接口 HTTP {response.get('status')}")
+        try:
+            data = json.loads(response["text"])
+            message = str(data.get("msg") or data.get("message") or "")
+            if str(data.get("code")) != "0" and any(
+                marker in message for marker in ("未登录", "请先登录", "会话失效", "认证失效")
+            ):
+                raise PermissionError("预约接口会话失效，请重新登录")
+            self.last_notice = message if str(data.get("code")) != "0" else ""
+            return data
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("场地接口未返回 JSON") from exc
+
+    async def fetch_raw(self, target_date: str, time_slot: str) -> dict[str, Any]:
+        payload = self._payload(target_date, time_slot)
         async with self.page_lock:
             if self.check_authenticated: self.check_authenticated()
             response = await self.page.evaluate(
@@ -177,25 +201,7 @@ class AvailabilityClient:
                 }""",
                 {"url": self.url, "payload": payload},
             )
-        if is_login_response(response):
-            raise PermissionError("预约接口会话失效，请重新登录")
-        if "text/html" in response["contentType"]:
-            # 学校系统在未放场时可能返回 HTML 业务提示，它不等于掉线。
-            self.last_notice = extract_html_notice(response.get("text", ""))
-            return {"code": "0", "datas": {"getOpeningRoom": {"rows": []}}}
-        if response["status"] != 200:
-            raise RuntimeError(f"场地接口 HTTP {response['status']}")
-        try:
-            data = json.loads(response["text"])
-            message = str(data.get("msg") or data.get("message") or "")
-            if str(data.get("code")) != "0" and any(
-                marker in message for marker in ("未登录", "请先登录", "会话失效", "认证失效")
-            ):
-                raise PermissionError("预约接口会话失效，请重新登录")
-            self.last_notice = message if str(data.get("code")) != "0" else ""
-            return data
-        except json.JSONDecodeError as exc:
-            raise RuntimeError("场地接口未返回 JSON") from exc
+        return self._decode_response(response)
 
     async def fetch_slots(self, target_date: str, time_slot: str) -> list[CourtSlot]:
         data = await self.fetch_raw(target_date, time_slot)
@@ -204,6 +210,50 @@ class AvailabilityClient:
         if state.notice:
             self.last_notice = state.notice
         return parse_slots(data, time_slot)
+
+    async def fetch_slots_batch(self, target_date: str, time_slots: tuple[str, ...]) -> dict[str, list[CourtSlot]]:
+        """双时段只读查场并行执行，减少单轮等待延迟；仍与下单提交共享页面锁防竞态。"""
+        if not time_slots:
+            return {}
+        if len(time_slots) == 1:
+            slot = time_slots[0]
+            return {slot: await self.fetch_slots(target_date, slot)}
+        items = [{"timeSlot": slot, "payload": self._payload(target_date, slot)} for slot in time_slots]
+        async with self.page_lock:
+            if self.check_authenticated: self.check_authenticated()
+            responses = await self.page.evaluate(
+                """async ({url, items}) => Promise.all(items.map(async ({timeSlot, payload}) => {
+                    const body = new URLSearchParams(payload);
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 8000);
+                    try {
+                        const res = await fetch(url, {
+                            method: 'POST', credentials: 'same-origin', cache: 'no-store',
+                            headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'},
+                            body, signal: controller.signal
+                        });
+                        return {
+                            timeSlot,
+                            status: res.status,
+                            url: res.url,
+                            redirected: res.redirected,
+                            contentType: res.headers.get('content-type') || '',
+                            text: await res.text()
+                        };
+                    } finally { clearTimeout(timer); }
+                }))""",
+                {"url": self.url, "items": items},
+            )
+        results: dict[str, list[CourtSlot]] = {}
+        for response in responses:
+            slot = response["timeSlot"]
+            data = self._decode_response(response)
+            state = classify_availability(data)
+            self.slot_states[slot] = state
+            if state.notice:
+                self.last_notice = state.notice
+            results[slot] = parse_slots(data, slot)
+        return results
 
     def state_for(self, time_slot: str) -> AvailabilityState:
         return self.slot_states.get(time_slot, AvailabilityState())

@@ -22,9 +22,12 @@ import kotlin.coroutines.resumeWithException
 class NativeSchoolGateway(private val app:Application,private val loginBrowser:()->WebView,
                           private val authenticated:()->Boolean,private val lostLogin:()->Unit,
                           client:OkHttpClient?=null,private val orderSource:WebViewClient?=null,private val pageWaitMs:Long=15000):NativeGateway {
+    companion object {
+        const val MAX_ORDER_PAGES = 200
+    }
     private val http=client ?: OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(8,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS).callTimeout(10,TimeUnit.SECONDS).build()
-    private val requests=Mutex();private val pages=Mutex()
+    private val submitLock=Mutex();private val pages=Mutex()
     var serverOffset=0L;private set
     private var orderError=false;private var orderLoaded=false;private var orderDead=false
     private var orderBrowserInstance:WebView?=null
@@ -69,7 +72,12 @@ class NativeSchoolGateway(private val app:Application,private val loginBrowser:(
         if(users.size!=1)throw SchoolUnverified("当前登录学工号尚未唯一核验，未发送预约；请重新打开学校登录页")
         return users.single()
     }
-    private suspend fun post(path:String,payload:JSONObject):SchoolResponse=requests.withLock {
+    private suspend fun post(path:String,payload:JSONObject):SchoolResponse {
+        // 下单提交严格串行防重；只读空场查询允许双时段并行发起。
+        return if(path==NativeSchoolProtocol.submitPath) submitLock.withLock { postDirect(path,payload) }
+        else postDirect(path,payload)
+    }
+    private suspend fun postDirect(path:String,payload:JSONObject):SchoolResponse {
         ready();require(path in listOf(LocalSchoolProtocol.openingPath,NativeSchoolProtocol.submitPath))
         val url="https://ehall.szu.edu.cn$path"
         val cookie=withContext(Dispatchers.Main.immediate){CookieManager.getInstance().getCookie(url).orEmpty()}
@@ -97,7 +105,7 @@ class NativeSchoolGateway(private val app:Application,private val loginBrowser:(
         response.first.serverMs?.let {serverOffset=it-System.currentTimeMillis()}
         withContext(Dispatchers.Main.immediate){response.second.forEach {CookieManager.getInstance().setCookie(url,it)};CookieManager.getInstance().flush()}
         if(LocalSchoolProtocol.sessionExpired(response.first.status,response.first.url,response.first.text)){lostLogin();throw SchoolLoginRequired()}
-        response.first
+        return response.first
     }
     override suspend fun availability(target:String,slot:String):NativeAvailability {
         val started=android.os.SystemClock.elapsedRealtime()
@@ -128,11 +136,11 @@ class NativeSchoolGateway(private val app:Application,private val loginBrowser:(
           pager:Array.from(document.querySelectorAll('.bh-pager-num')).find(e=>getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none')?.textContent||'',grid:!!document.querySelector('[role=columnheader]'),
           empty:/暂无数据|暂无预约/.test(document.body?.innerText||''),login:!!document.querySelector('input[type=password]')})"""))
     }
-    override suspend fun orders(target:String,user:String):NativeOrderBook=try {withContext(Dispatchers.Main.immediate){pages.withLock {
+    private suspend fun readOrderPages(stopWhen:(JSONObject)->Boolean={false}):List<JSONObject> = withContext(Dispatchers.Main.immediate){pages.withLock {
         ready();orderError=false;orderLoaded=false;val view=ensureOrderBrowser()
         if(view.url==NativeSchoolProtocol.ordersUrl)view.reload() else view.loadUrl(NativeSchoolProtocol.ordersUrl)
         val all=mutableListOf<JSONObject>();var previous:JSONObject?=null
-        repeat(60) {index->
+        repeat(MAX_ORDER_PAGES) {
             val p=withTimeout(pageWaitMs) {
                 while(true) {
                     if(orderDead)throw SchoolUnverified("学校订单浏览器已中断，请重试核验")
@@ -150,8 +158,9 @@ class NativeSchoolGateway(private val app:Application,private val loginBrowser:(
                 @Suppress("UNREACHABLE_CODE") JSONObject()
             }
             all.add(p)
+            if(stopWhen(p))return@withLock all
             val range=Regex("(\\d+)\\s*[-–]\\s*(\\d+)\\s*总记录数\\s*(\\d+)").find(p.optString("pager"))
-            if(range==null || range.groupValues[2].toInt()>=range.groupValues[3].toInt())return@withLock NativeSchoolProtocol.orderBook(all,user,target)
+            if(range==null || range.groupValues[2].toInt()>=range.groupValues[3].toInt())return@withLock all
             previous=p
             // 实校有空分页模板；只点击记录范围与本次快照一致的分页栏，防止误点模板。
             val clicked=evaluate(view,"""(()=>{const expected=${JSONObject.quote(p.optString("pager").trim())};
@@ -160,7 +169,23 @@ class NativeSchoolGateway(private val app:Application,private val loginBrowser:(
               if(!e||e.getAttribute('aria-disabled')==='true'||e.classList.contains('disabled'))return false;e.click();return true;})()""")
             if(clicked!="true")throw SchoolUnverified("学校订单下一页不可用，额度仍待核验")
         }
-        throw SchoolUnverified("学校订单超过60页核验上限，需人工核验")
-    }}}catch(_:TimeoutCancellationException){throw SchoolUnverified("学校订单页面加载超时，等待恢复核验")}
+        throw SchoolUnverified("学校订单超过${MAX_ORDER_PAGES}页核验上限，需人工核验")
+    }}
+    override suspend fun orders(target:String,user:String):NativeOrderBook=try {
+        NativeSchoolProtocol.orderBook(readOrderPages(),user,target)
+    }catch(_:TimeoutCancellationException){throw SchoolUnverified("学校订单页面加载超时，等待恢复核验")}
+    override suspend fun findOrders(target:String,user:String,orderIds:Set<String>):List<NativeOrder>=try {
+        if(orderIds.isEmpty())emptyList()
+        else {
+            val matched=linkedMapOf<String,NativeOrder>()
+            readOrderPages { page ->
+                for(order in NativeSchoolProtocol.parsePageOrders(page,user,target)) {
+                    if(order.id in orderIds)matched[order.id]=order
+                }
+                matched.size>=orderIds.size
+            }
+            matched.values.toList()
+        }
+    }catch(_:TimeoutCancellationException){throw SchoolUnverified("学校订单页面加载超时，等待恢复核验")}
     fun abortRequests(){http.dispatcher.cancelAll()}
 }

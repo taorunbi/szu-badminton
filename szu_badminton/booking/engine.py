@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import json
+import random
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from time import perf_counter
@@ -363,28 +364,50 @@ class BookingEngine:
                 availability_changed = False
                 try:
                     await self._wait_session()
-                    for time_slot in missing:
-                        if self.stop_event.is_set():
-                            break
-                        await self._wait_session()
+                    if len(missing) > 1 and hasattr(availability, "fetch_slots_batch"):
                         query_started = perf_counter()
-                        slots_by_time[time_slot] = await availability.fetch_slots(target_date, time_slot)
+                        batch_result = await availability.fetch_slots_batch(target_date, tuple(missing))
                         self.metrics.query_ms.append((perf_counter() - query_started) * 1000)
-                        if slots_by_time[time_slot] and self.metrics.release_detected_at is None:
-                            self.metrics.release_detected_at = datetime.now(CHINA_TZ)
-                            self.metrics.detected_tick = perf_counter()
-                        state = availability.state_for(time_slot)
-                        previous_kind = availability_kinds.get(time_slot)
-                        availability_kinds[time_slot] = state.kind
-                        availability_changed = availability_changed or self._availability_state_changed(
-                            previous_kind, state.kind
-                        )
-                        if state.kind == AVAILABILITY_FULL_CLASS:
-                            self._blocked_slots.add(time_slot)
-                            slots_by_time[time_slot] = []
-                            last_reason[time_slot] = "体育课占用：该时段全部场地未开放，已停止抢该时段"
-                        elif state.kind == AVAILABILITY_PARTIAL_CLASS:
-                            last_reason[time_slot] = "部分体育课占用，继续抢剩余开放场地"
+                        for time_slot in missing:
+                            slots_by_time[time_slot] = batch_result.get(time_slot, [])
+                            if slots_by_time[time_slot] and self.metrics.release_detected_at is None:
+                                self.metrics.release_detected_at = datetime.now(CHINA_TZ)
+                                self.metrics.detected_tick = perf_counter()
+                            state = availability.state_for(time_slot)
+                            previous_kind = availability_kinds.get(time_slot)
+                            availability_kinds[time_slot] = state.kind
+                            availability_changed = availability_changed or self._availability_state_changed(
+                                previous_kind, state.kind
+                            )
+                            if state.kind == AVAILABILITY_FULL_CLASS:
+                                self._blocked_slots.add(time_slot)
+                                slots_by_time[time_slot] = []
+                                last_reason[time_slot] = "体育课占用：该时段全部场地未开放，已停止抢该时段"
+                            elif state.kind == AVAILABILITY_PARTIAL_CLASS:
+                                last_reason[time_slot] = "部分体育课占用，继续抢剩余开放场地"
+                    else:
+                        for time_slot in missing:
+                            if self.stop_event.is_set():
+                                break
+                            await self._wait_session()
+                            query_started = perf_counter()
+                            slots_by_time[time_slot] = await availability.fetch_slots(target_date, time_slot)
+                            self.metrics.query_ms.append((perf_counter() - query_started) * 1000)
+                            if slots_by_time[time_slot] and self.metrics.release_detected_at is None:
+                                self.metrics.release_detected_at = datetime.now(CHINA_TZ)
+                                self.metrics.detected_tick = perf_counter()
+                            state = availability.state_for(time_slot)
+                            previous_kind = availability_kinds.get(time_slot)
+                            availability_kinds[time_slot] = state.kind
+                            availability_changed = availability_changed or self._availability_state_changed(
+                                previous_kind, state.kind
+                            )
+                            if state.kind == AVAILABILITY_FULL_CLASS:
+                                self._blocked_slots.add(time_slot)
+                                slots_by_time[time_slot] = []
+                                last_reason[time_slot] = "体育课占用：该时段全部场地未开放，已停止抢该时段"
+                            elif state.kind == AVAILABILITY_PARTIAL_CLASS:
+                                last_reason[time_slot] = "部分体育课占用，继续抢剩余开放场地"
                     consecutive_errors = 0
                     polls += 1
                     self.metrics.probes = polls
@@ -1008,7 +1031,8 @@ class BookingEngine:
         now = now or datetime.now(CHINA_TZ)
         wall_time = now.timetz().replace(tzinfo=None)
         if time(12, 29, 55) <= wall_time <= time(12, 30, 5):
-            return 0.2
+            # 黄金 10 秒与 Android 对齐为 250-300ms 随机抖动，避免 50 人齐发触发学校限流。
+            return round(random.uniform(0.25, 0.30), 3)
         if time(12, 29) <= wall_time <= time(12, 32):
             return max(0.25, min(1.0, self.settings.probe_interval_ms / 1000))
         return max(0.8, min(10.0, self.settings.scavenge_interval_seconds))

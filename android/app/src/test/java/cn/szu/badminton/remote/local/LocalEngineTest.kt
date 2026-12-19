@@ -154,4 +154,32 @@ class LocalEngineTest {
         assertEquals("首场成功后换场应在同轮完成，不应再等一轮查询",2,availQueries)
         assertEquals("completed",s.phase)
     }
+    @Test fun refreshKnownOrdersUsesFastFindOrdersAndTracksQueryHealth()=runBlocking {
+        val c=Clock(start);val cfg=config(true);val s=state(cfg,c)
+        var fullOrdersCalls=0;var fastFindCalls=0;var heartbeats=0
+        val order=NativeOrder("203011131230000001",date,"19:00-20:00","B6","未支付","预约人",uid,start,start+2700000,true)
+        s.user=uid;s.records[order.id]=order
+        val g=object:NativeGateway {
+            override suspend fun identity()=uid
+            override suspend fun orders(target:String,user:String):NativeOrderBook {
+                fullOrdersCalls++
+                return NativeOrderBook(listOf(order),LocalSchoolProtocol.quota(listOf(mapOf("单号" to order.id,"预约人工号" to uid,"类型" to "预约人","预约状态" to "未支付")),user,true))
+            }
+            override suspend fun findOrders(target:String,user:String,orderIds:Set<String>):List<NativeOrder> {
+                fastFindCalls++
+                return listOf(order.copy(status="已支付",deadlineMs=null))
+            }
+            override suspend fun availability(target:String,slot:String)=NativeAvailability(emptyList())
+            override suspend fun submit(payload:JSONObject)=SchoolResponse(200,"{}")
+        }
+        val engine=LocalBookingEngine(s,{cfg},g,c,{},{},{heartbeats++})
+        engine.refreshKnownOrders()
+        assertEquals(0,fullOrdersCalls);assertEquals(1,fastFindCalls)
+        assertEquals("已支付",s.records[order.id]?.status)
+        // 验证运行期查询健康计数递增与心跳回调
+        val s2=state(cfg,c);val g2=Gateway();g2.secondReady=false
+        val e2=LocalBookingEngine(s2,{cfg},g2,c,{},{},{heartbeats++})
+        e2.run()
+        assertTrue("运行期应累计查询次数并记录最近查询时间",s2.queryCount>0 && s2.lastQueryAt>=start && heartbeats>0)
+    }
 }

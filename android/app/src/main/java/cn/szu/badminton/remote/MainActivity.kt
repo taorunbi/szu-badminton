@@ -57,7 +57,7 @@ class MainActivity:ComponentActivity() {
         setContent { MaterialTheme(colorScheme=lightColorScheme(primary=Teal,secondary=Teal,secondaryContainer=Color(0xffdaf0ea),onSecondaryContainer=Teal,background=Background,surface=Color.White)) { UnifiedApp(cloud,local) { RemoteApp(model) } } }
     }
     override fun onNewIntent(intent:Intent) { super.onNewIntent(intent);setIntent(intent);intent.data?.let { model.oauthResult(it) } }
-    override fun onStart() { super.onStart();cloud.modeEnabled(getSharedPreferences("execution-mode",0).getString("mode","windows")!="local");cloud.foreground(true);local.foreground(true) }
+    override fun onStart() { super.onStart();cloud.modeEnabled(getSharedPreferences("execution-mode",0).getString("mode","local")!="local");cloud.foreground(true);local.foreground(true) }
     override fun onStop() { model.foreground(false);cloud.foreground(false);local.foreground(false);super.onStop() }
 }
 
@@ -187,6 +187,18 @@ private fun clone(value:JSONObject)=JSONObject(value.toString())
                 Text("本次监测剩余 ${remaining/60}分${remaining%60}秒",color=Muted)
             }
             if(state.snapshot.optBoolean("busy")) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(state.snapshot.optString("execution_mode")=="local" && state.snapshot.optBoolean("busy")) {
+                val queryCount=state.snapshot.optInt("query_count",0)
+                val lastQueryAt=state.snapshot.optLong("last_query_at",0L)
+                val lastQueryMs=state.snapshot.optLong("last_query_ms",0L)
+                if(queryCount>0 && lastQueryAt>0L) {
+                    val staleSec=((now-lastQueryAt)/1000).coerceAtLeast(0)
+                    Text("查询健康：累计 $queryCount 次 · ${staleSec}秒前响应（${lastQueryMs}ms）",fontSize=12.sp,color=Muted)
+                    if(staleSec>=15 && state.snapshot.optString("state")=="monitoring") {
+                        Text("疑似被系统冻结：已超过 ${staleSec} 秒无新查询响应，请检查后台电量策略。",fontSize=12.sp,color=Color(0xffa43737),fontWeight=FontWeight.SemiBold)
+                    }
+                }
+            }
             if(state.snapshot.optString("state")=="needs_review" && state.connected && state.paired) {
                 OutlinedButton(onClick={confirmReviewClear=true},enabled=!state.working,modifier=Modifier.fillMaxWidth()) {
                     Text("我已核对学校订单 · 解除待核验")

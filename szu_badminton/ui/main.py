@@ -56,7 +56,7 @@ from ui.shared_preferences import SharedPreferences, PreferenceConflict
 from utils.logging import build_logger
 
 
-APP_VERSION = "v1.21.1"
+APP_VERSION = "v1.22.0"
 connection_service = None
 school_login_service = None
 MODE_RELEASE = "集中抢场"

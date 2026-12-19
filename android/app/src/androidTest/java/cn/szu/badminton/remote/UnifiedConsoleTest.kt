@@ -20,7 +20,12 @@ import java.time.Instant
 class UnifiedConsoleTest {
     @get:Rule val rule=createAndroidComposeRule<MainActivity>()
     private val model get()=ViewModelProvider(rule.activity)[CloudModel::class.java]
-    @After fun resetMode() { rule.activity.getSharedPreferences("execution-mode",0).edit().putString("mode","windows").commit() }
+    @After fun resetMode() { rule.activity.getSharedPreferences("execution-mode",0).edit().putString("mode","local").commit() }
+    private fun switchToWindowsMode() {
+        rule.onNodeWithText("设置",useUnmergedTree=true).performClick()
+        rule.onNodeWithText("远程控制 Windows").performClick()
+        rule.waitForIdle()
+    }
     @Suppress("UNCHECKED_CAST") private fun seed(value:ScreenState) {
         rule.runOnUiThread {
             val field=CloudModel::class.java.getDeclaredField("mutable").apply { isAccessible=true }
@@ -38,6 +43,7 @@ class UnifiedConsoleTest {
         File(folder,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
     }
     @Test fun unavailablePairingIsDisabledAndDefiniteErrorClearsDigits() {
+        switchToWindowsMode()
         var s=ScreenState(connected=true,authorized=true,pairing=JSONObject().put("available",false))
         seed(s);rule.onNodeWithText("设置",useUnmergedTree=true).performClick()
         rule.onNodeWithTag("platform-pair-code").performScrollTo().assertIsNotEnabled();shot("platform-pair-disabled")
@@ -48,6 +54,7 @@ class UnifiedConsoleTest {
         rule.onNodeWithTag("platform-pair-code").performScrollTo().assertTextEquals("").assertIsFocused().assertIsDisplayed();shot("platform-pair-error")
     }
     @Test fun platformResultsRetainPartialAndPaidFacts() {
+        switchToWindowsMode()
         val task=JSONObject().put("state","running").put("snapshot",JSONObject().put("status","已预约一个时段，继续寻找剩余时段")
             .put("result",JSONObject("""{"monitoring":true,"records":[{"order_id":"offline-ui-only","time_slot":"19:00-20:00","court_name":"B6","status":"已支付","role":"预约人"}],"missing":["20:00-21:00"]}""")))
         val snapshot=PlatformProjection.snapshot(PlatformProjection.defaults(),0,task,Instant.now())
@@ -57,6 +64,8 @@ class UnifiedConsoleTest {
         rule.onNodeWithText("支付提醒").assertDoesNotExist();shot("platform-results-partial")
     }
     @Test fun lockedPoliciesKeepTheirValuesAndDistinctOnOffLabels() {
+        switchToWindowsMode()
+        rule.onNodeWithText("预约",useUnmergedTree=true).performClick()
         val settings=PlatformProjection.defaults().put("allow_single_fallback",false)
         val task=JSONObject().put("state","running")
         val snap=PlatformProjection.snapshot(settings,1,task,Instant.now())

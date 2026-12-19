@@ -123,6 +123,9 @@ class LocalRuntime private constructor(private val app:Application):BookingContr
             .put("order_sync_message",if(payments?.isActive==true)syncNotice else "后台核验已停止，显示上次学校核验状态；可手动重新核验")
             .put("payment_checking",manualCheck?.isActive==true)
             .put("payment_verification_available",true)
+            .put("query_count",s?.queryCount ?: 0)
+            .put("last_query_at",s?.lastQueryAt ?: 0L)
+            .put("last_query_ms",s?.queryMs ?: 0L)
         s?.task?.date?.let {date->snap.put("release_at",LocalDate.parse(date).minusDays(1).atTime(12,30).atZone(NativeSchoolProtocol.china).toInstant().toString())}
         mutable.value=ScreenState(connected=true,paired=true,authorized=true,snapshot=snap,error=localError)
         host?.render(snap)
@@ -181,11 +184,11 @@ class LocalRuntime private constructor(private val app:Application):BookingContr
         if(s==null || s.task.id!=id || !starting || s.phase!="starting" || s.task.deadline<=clock.now() || job?.isActive==true){starting=false;service.finishHost();return}
         host=service;serviceRunning=true;starting=false
         payments?.cancel();payments=null
-        engine=LocalBookingEngine(s,{settings},activeGateway(),clock,::store){text->
+        engine=LocalBookingEngine(s,{settings},activeGateway(),clock,::store,{text->
             // 引擎仅在订单状态变化时发出该日志，避免每轮核验重复催付。
             if(text.endsWith("· 未支付"))toast("$text，请前往企业微信或内部网办事大厅完成支付")
             else if(text.contains("学校核验") || text.contains("额度") || text.contains("登录"))toast(text)
-        }
+        },{emit()})
         job=scope.launch(start=CoroutineStart.LAZY) {
             try {engine!!.run()}
             catch(e:CancellationException){throw e}
@@ -196,7 +199,7 @@ class LocalRuntime private constructor(private val app:Application):BookingContr
         payments=scope.launch {
             try {while(serviceRunning){
                 if(s.records.isNotEmpty() || s.pending!=null)try {
-                    engine?.synchronize(5000)
+                    if(s.pending==null && s.records.isNotEmpty())engine?.refreshKnownOrders(5000) else engine?.synchronize(5000)
                     syncNotice="正在与学校同步订单状态";emit()
                     for(r in s.records.values) {
                         if(NativeSchoolProtocol.pending(r.status) && r.deadlineMs!=null && r.deadlineMs!!-clock.now() in 1..600000 && alerts.add(r.id)){toast("${r.slot} ${r.court} · 支付剩余不足10分钟");host?.paymentAlert(r)}
@@ -218,8 +221,9 @@ class LocalRuntime private constructor(private val app:Application):BookingContr
         if(execution==null){toast("尚无可核验订单");return}
         if(manualCheck?.isActive==true){toast("正在核验学校状态，请稍候");return}
         manualCheck=scope.launch(start=CoroutineStart.LAZY) {try {
-            val e=engine ?: LocalBookingEngine(execution!!,{settings},activeGateway(),clock,::store).also {engine=it}
-            e.synchronize();val r=execution!!.records[id]
+            val e=engine ?: LocalBookingEngine(execution!!,{settings},activeGateway(),clock,::store,{},{emit()}).also {engine=it}
+            if(execution!!.pending==null && execution!!.records.isNotEmpty())e.refreshKnownOrders() else e.synchronize()
+            val r=execution!!.records[id]
             toast(if(r==null)"学校订单暂未定位，保留待核验状态" else if(r.status=="已支付")"${r.slot} ${r.court} · 学校已确认支付" else "学校当前状态：${r.status}",r?.status!="已支付")
         }catch(e:CancellationException){throw e}catch(_:SchoolLoginRequired){login="未登录";emit();toast("请先重新登录学校系统",true)}catch(_:Exception){toast("学校订单尚未完成核验，保留上次状态",true)}finally{if(manualCheck===currentCoroutineContext().job){manualCheck=null;emit()}}}
         manualCheck!!.start();emit()
