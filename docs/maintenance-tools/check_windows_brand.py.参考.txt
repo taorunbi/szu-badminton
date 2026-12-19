@@ -1,0 +1,29 @@
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+import json
+
+root=Path(__file__).resolve().parents[1]
+out=root/'outputs/v1211_release/screenshots'
+out.mkdir(parents=True,exist_ok=True)
+with sync_playwright() as p:
+    browser=p.chromium.launch(channel='msedge',headless=True)
+    page=browser.new_page(viewport={'width':1440,'height':900})
+    page.goto('http://127.0.0.1:19121/',wait_until='domcontentloaded',timeout=30000)
+    page.get_by_text('深羽有约',exact=True).first.wait_for(timeout=20000)
+    assert '深羽有约' in page.title()
+    assert page.get_by_text('深大羽毛球智能预约助手',exact=True).is_visible()
+    page.wait_for_function("() => [...document.images].some(i => i.src.endsWith('/pwa/icon.svg') && i.complete && i.naturalWidth > 0)")
+    assert page.request.get('http://127.0.0.1:19121/pwa/icon.svg').headers['content-type'].startswith('image/svg+xml')
+    results=[]
+    for width,height in [(1440,900),(1920,1080)]:
+        page.set_viewport_size({'width':width,'height':height});page.wait_for_timeout(700)
+        start=page.get_by_role('button',name='开始抢场',exact=True).bounding_box()
+        stop=page.get_by_role('button',name='停止监测',exact=True).bounding_box()
+        results.append({'viewport':[width,height],'start':start,'stop':stop,'controls_in_first_view':all(b and b['y']+b['height']<=height for b in (start,stop))})
+        page.screenshot(path=str(out/f'windows-{width}x{height}.png'),full_page=False)
+    page.get_by_text('info_outline',exact=True).click()
+    page.get_by_role('dialog').wait_for();page.wait_for_timeout(350)
+    page.screenshot(path=str(out/'windows-about.png'))
+    browser.close()
+(root/'work/v1211-windows-visual.json').write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding='utf-8')
+print(json.dumps(results,ensure_ascii=False))

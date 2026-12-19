@@ -1,0 +1,5 @@
+<resources><style name="Theme.Shenyu" parent="Theme.Shenyu.Base">
+<item name="android:windowSplashScreenBackground">@color/brand_background</item>
+<item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+<item name="android:windowSplashScreenBrandingImage">@drawable/brand_splash_wordmark</item>
+</style></resources>

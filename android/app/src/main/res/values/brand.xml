@@ -1,0 +1,10 @@
+<resources>
+<string name="app_name">深羽有约</string>
+<string name="brand_subtitle">深大羽毛球智能预约助手</string>
+<string name="brand_slogan">好场不再错过</string>
+<color name="brand_teal">#0F766E</color><color name="brand_background">#F2F7F6</color>
+<style name="Theme.Shenyu.Base" parent="android:style/Theme.Material.Light.NoActionBar">
+<item name="android:windowLightStatusBar">true</item><item name="android:windowLightNavigationBar">true</item>
+<item name="android:statusBarColor">@color/brand_background</item><item name="android:navigationBarColor">#FFFFFF</item>
+</style><style name="Theme.Shenyu" parent="Theme.Shenyu.Base"/>
+</resources>

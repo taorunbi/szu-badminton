@@ -1,0 +1,39 @@
+"""本机一次性签名工具：私钥和DPAPI密码仅留在work私密目录，禁止加入交付包。"""
+import hashlib,json,os,secrets,subprocess,sys
+from pathlib import Path
+
+root=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root/'szu_badminton'))
+from utils.secret_store import read_secret,write_secret
+
+private=root/'work/private-signing'
+private.mkdir(parents=True,exist_ok=True)
+key=private/'personal-release.p12';protected=private/'password.bin'
+assert key.is_file() and protected.is_file(), 'Existing update signing key required'
+password=read_secret(protected) if protected.is_file() else secrets.token_urlsafe(40).encode()
+if not protected.is_file():write_secret(protected,password)
+env=dict(os.environ);env['SZU_RELEASE_PASSWORD']=password.decode()
+java=Path('C:/Program Files/Java/jdk-24/bin')
+flags={'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}
+def run(args):
+    result=subprocess.run([str(x) for x in args],env=env,capture_output=True,timeout=90,**flags)
+    if result.returncode:raise RuntimeError('签名工具执行失败；未输出可能包含敏感内容的原始日志')
+    return result.stdout.decode(errors='replace')
+if not key.is_file():
+    run([java/'keytool.exe','-genkeypair','-keystore',key,'-alias','szu-personal','-keyalg','RSA','-keysize','3072',
+         '-validity','10000','-storetype','PKCS12','-dname','CN=SZU Badminton Personal Build',
+         '-storepass:env','SZU_RELEASE_PASSWORD','-keypass:env','SZU_RELEASE_PASSWORD','-noprompt'])
+sdk=Path('C:/szu-android-build/sdk/build-tools/36.0.0')
+unsigned=Path('C:/szu-android-build/v120-android/app/build/outputs/apk/release/app-release-unsigned.apk')
+output=root/'outputs/v1211_release/android';output.mkdir(parents=True,exist_ok=True)
+aligned=private/'aligned.apk';signed=output/'szu-badminton-v1.21.1.apk'
+run([sdk/'zipalign.exe','-p','-f','4',unsigned,aligned])
+jar=sdk/'lib/apksigner.jar'
+run([java/'java.exe','--enable-native-access=ALL-UNNAMED','-jar',jar,'sign','--ks',key,
+     '--ks-key-alias','szu-personal','--ks-pass','env:SZU_RELEASE_PASSWORD','--key-pass','env:SZU_RELEASE_PASSWORD',
+     '--out',signed,aligned])
+verified=run([java/'java.exe','--enable-native-access=ALL-UNNAMED','-jar',jar,'verify','--verbose',signed])
+if 'Verifies' not in verified:raise RuntimeError('未确认APK签名有效')
+print(json.dumps({'signed_verified':True,'file':signed.name,'bytes':signed.stat().st_size,
+                  'sha256':hashlib.sha256(signed.read_bytes()).hexdigest()}))
+

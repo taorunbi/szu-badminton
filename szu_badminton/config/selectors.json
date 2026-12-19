@@ -1,0 +1,21 @@
+{
+  "login": {
+    "username": ["#username", "input[name='username']", "input[autocomplete='username']"],
+    "password": ["#password", "input[name='password']", "input[type='password']"],
+    "submit": ["#login_submit", "button[type='submit']", "input[type='submit']"],
+    "verification_text": ["验证码", "滑块", "短信验证码", "二次认证", "扫码登录"]
+  },
+  "authenticated": {
+    "url_contains": "/qljfwapp/sys/lwSzuCgyy/",
+    "page_text_any": ["体育场馆预约", "场馆预约", "我的预约"]
+  },
+  "orders": {
+    "headers": "[role='columnheader'], thead th",
+    "rows": "table tbody tr",
+    "pager": ".bh-pager-num",
+    "next": ".bh-pager [pager-flag='next']",
+    "max_pages": 60
+  },
+  "success_text": ["预约成功", "未支付", "待支付"],
+  "order_text": ["我的预约", "单号", "预约时间段", "预约状态"]
+}
